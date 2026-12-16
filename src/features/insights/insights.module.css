@@ -1,31 +1,268 @@
-/* Figma: kolom kiri 310 px (dua kartu bertumpuk), kolom kanan 340 px (satu kartu tinggi). */
+
+
+.gridContainer {
+  width: 100%;
+  min-width: 0;
+  container-type: inline-size;
+}
+
 .grid {
   display: grid;
-  grid-template-columns: minmax(0, 31fr) minmax(0, 34fr);
-  grid-template-areas:
-    "health  regions"
-    "pollut  regions";
-  gap: var(--space-5) var(--space-6);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+  align-items: stretch;
+  width: 100%;
+  min-width: 0;
 }
 
-.health {
-  grid-area: health;
-}
-
-.pollutants {
-  grid-area: pollut;
+.health,
+.pollutants,
+.regions {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .regions {
-  grid-area: regions;
+  grid-column: 1 / -1;
 }
 
-@media (max-width: 720px) {
+/* Tiga kolom jika area Insights benar-benar cukup lebar. */
+@container (min-width: 1050px) {
+  .grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .regions {
+    grid-column: auto;
+  }
+}
+
+/* Satu kolom untuk area yang sempit. */
+@container (max-width: 600px) {
   .grid {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-areas:
-      "health"
-      "pollut"
-      "regions";
+  }
+
+  .regions {
+    grid-column: auto;
+  }
+}
+
+.recommendationItem {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  background: var(--color-surface-soft);
+  border-radius: var(--radius-sm);
+}
+
+.recommendationIcon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  color: var(--color-accent);
+  background: var(--color-accent-soft);
+  border-radius: var(--radius-sm);
+}
+
+.recommendationContent {
+  min-width: 0;
+}
+
+.recommendationContent h3 {
+  margin: 0 0 var(--space-1);
+  color: var(--color-text);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+}
+
+.recommendationContent p {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-normal);
+}
+
+.pollutantList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.pollutantItem {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.pollutantHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.pollutantHeader > div:first-child,
+.pollutantValue {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pollutantHeader strong {
+  color: var(--color-text);
+  font-size: var(--fs-sm);
+}
+
+.pollutantHeader span {
+  color: var(--color-text-muted);
+  font-size: var(--fs-xs);
+}
+
+.pollutantValue {
+  align-items: flex-end;
+  flex-shrink: 0;
+}
+
+.pollutantIndex {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--fs-xs);
+}
+
+.dominantLabel {
+  color: var(--color-accent);
+  font-weight: var(--fw-semibold);
+}
+
+.pollutantTrack {
+  width: 100%;
+  height: 9px;
+  overflow: hidden;
+  background: var(--color-border);
+  border-radius: var(--radius-pill);
+}
+
+.pollutantBar {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  transition: width var(--duration) ease;
+}
+
+.noPollutantData {
+  color: var(--color-text-muted);
+  font-size: var(--fs-xs);
+}
+
+.pollutantUnitInfo {
+  margin-top: var(--space-4);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+  font-size: var(--fs-xs);
+}
+
+.regionList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: 480px;
+  overflow-y: auto;
+  padding-right: var(--space-1);
+}
+
+.regionItem {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-3);
+  text-align: left;
+  color: var(--color-text);
+  background: var(--color-surface-soft);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition:
+    background var(--duration) ease,
+    border-color var(--duration) ease;
+}
+
+.regionItem:hover {
+  border-color: var(--color-border-strong);
+}
+
+.regionItem:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.regionActive {
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent);
+}
+
+.regionMain,
+.regionDetails {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.regionName {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.regionName strong {
+  font-size: var(--fs-sm);
+}
+
+.regionDetails {
+  color: var(--color-text-muted);
+  font-size: var(--fs-xs);
+}
+
+.savedLabel,
+.activeLabel {
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+}
+
+.savedLabel {
+  color: var(--color-accent);
+}
+
+.activeLabel {
+  color: var(--color-text-muted);
+}
+
+@media (max-width: 390px) {
+  .regionMain,
+  .regionDetails {
+    align-items: flex-start;
+  }
+
+  .regionMain {
+    flex-direction: column;
+  }
+}
+@media (max-width: 390px) {
+  .regionDetails {
+    flex-wrap: wrap;
+  }
+
+  .pollutantIndex {
+    flex-wrap: wrap;
   }
 }
