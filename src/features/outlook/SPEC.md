@@ -51,14 +51,14 @@ Yang **tidak** diikuti dari Figma: angka suhu (30°, 33°, 29°), ikon cuaca, he
 | S7 | Tidak ada pergeseran kartu otomatis |
 
 ## Kriteria selesai
-- [ ] Tidak ada angka suhu atau ikon cuaca dari Figma.
-- [ ] `bestHour` punya unit test yang lulus (seri → paling awal, null dilewati, di luar 06–21 diabaikan, semua null → tidak ada rekomendasi).
-- [ ] Tanggal tujuh hari berurutan dan benar.
-- [ ] Panel tidak melebar keluar kolom di 1440 px, dan tidak menyebabkan scroll horizontal halaman di 390 px.
-- [ ] Kartu per jam terlihat bisa digeser dan bisa digeser dengan keyboard.
-- [ ] Label "Prakiraan"/"Riwayat" mengikuti `hasForecast`.
-- [ ] Semua baris di checklist IMK terpenuhi.
-- [ ] Rapi di terang dan gelap.
+- [x] Tidak ada angka suhu atau ikon cuaca dari Figma.
+- [x] `bestHour` punya unit test yang lulus (seri → paling awal, null dilewati, di luar 06–21 diabaikan, semua null → tidak ada rekomendasi).
+- [x] Tanggal tujuh hari berurutan dan benar.
+- [x] Panel tidak melebar keluar kolom di 1440 px, dan tidak menyebabkan scroll horizontal halaman di 390 px.
+- [x] Kartu per jam terlihat bisa digeser dan bisa digeser dengan keyboard.
+- [x] Label "Prakiraan"/"Riwayat" mengikuti `hasForecast`.
+- [x] Semua baris di checklist IMK terpenuhi.
+- [x] Rapi di terang dan gelap.
 - [ ] Checklist Definition of Done di `CONTRACT.md` §9.
 
 ## Prompt awal untuk AI agent
