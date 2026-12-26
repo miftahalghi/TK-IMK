@@ -3,7 +3,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import * as shared from "@shared";
+
+// jsdom tidak menyediakan createSVGRect sehingga deteksi L.Browser.svg Leaflet bernilai false.
+// Dijalankan sebelum modul Leaflet dimuat agar SVG renderer Leaflet aktif di unit test.
+vi.hoisted(() => {
+  if (typeof globalThis.SVGElement !== "undefined" && !globalThis.SVGElement.prototype.createSVGRect) {
+    globalThis.SVGElement.prototype.createSVGRect = () => ({});
+  }
+});
+
+import L from "leaflet";
 import MapsPage from "./MapsPage.jsx";
+import { getRegionLatLngBounds, getRegionPositions, REGION_BOUNDARIES } from "./regionBoundaries.js";
 
 const SAMPLE_LOCATIONS = [
   {
@@ -102,12 +113,12 @@ describe("MapsPage", () => {
     expect(buttons[1].textContent).toContain("Serang");
   });
 
-  it("membuka panel detail lokasi aktif saat pertama dibuka dan menampilkan cakupan Jabodetabek", () => {
+  it("membuka panel detail lokasi aktif saat pertama dibuka dan menampilkan cakupan Jabodetabek tanpa duplikasi", () => {
     renderMapsPage();
 
     const detailRegion = screen.getByRole("region", { name: "Jabodetabek" });
     expect(detailRegion).toBeTruthy();
-    expect(within(detailRegion).getAllByText(/Mencakup Jakarta, Bogor, Depok, Bekasi/i).length).toBeGreaterThan(0);
+    expect(within(detailRegion).getAllByText(/Mencakup Jakarta, Bogor, Depok, Bekasi/i)).toHaveLength(1);
     expect(within(detailRegion).getByText(/PM2\.5 · Partikulat halus/i)).toBeTruthy();
     expect(within(detailRegion).getByText(/26 Okt 2026/i)).toBeTruthy();
   });
@@ -145,6 +156,24 @@ describe("MapsPage", () => {
     expect(screen.queryByRole("region", { name: "Bandung" })).toBeNull();
   });
 
+  it("menekan Escape saat InfoTip terbuka hanya menutup InfoTip dulu, lalu Escape kedua menutup panel detail", () => {
+    renderMapsPage();
+
+    const detailRegion = screen.getByRole("region", { name: "Jabodetabek" });
+    const ispuTipButton = within(detailRegion).getByRole("button", { name: "Apa itu ISPU?" });
+    fireEvent.click(ispuTipButton);
+    expect(ispuTipButton.getAttribute("aria-expanded")).toBe("true");
+
+    // Escape pertama: InfoTip tertutup, panel detail tetap terbuka
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(ispuTipButton.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByRole("region", { name: "Jabodetabek" })).toBeTruthy();
+
+    // Escape kedua: panel detail ikut tertutup
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("region", { name: "Jabodetabek" })).toBeNull();
+  });
+
   it("tombol Lihat di Beranda memanggil setLocationId(id, { to: '/' })", () => {
     renderMapsPage();
 
@@ -165,11 +194,101 @@ describe("MapsPage", () => {
     const uvButton = screen.getByRole("button", { name: "UV" });
     fireEvent.click(uvButton);
 
+    expect(screen.getByText("Level UV Index")).toBeTruthy();
     expect(screen.getByRole("list", { name: "Arti warna level UV Index" })).toBeTruthy();
+    expect(screen.getByRole("list", { name: "Arti warna kategori ISPU" })).toBeTruthy();
     const list = screen.getByRole("list", { name: "Daftar lokasi kualitas udara" });
     const buttons = within(list).getAllByRole("button");
     // Denpasar memiliki UV tertinggi (11) pada data sampel
     expect(buttons[0].textContent).toContain("Denpasar");
+  });
+
+  it("menyediakan tombol kontrol peta untuk memperbesar ke lokasi terpilih dan melihat semua lokasi", () => {
+    renderMapsPage();
+
+    expect(screen.getByRole("button", { name: /Perbesar ke Jabodetabek/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Lihat semua/i })).toBeTruthy();
+  });
+
+  it("memuat data poligon ADM2 valid untuk semua 9 lokasi beserta metadata sumber dan lisensi", () => {
+    expect(REGION_BOUNDARIES.source).toMatch(/geoBoundaries/i);
+    expect(REGION_BOUNDARIES.license).toBeTruthy();
+    expect(REGION_BOUNDARIES.fetchedAt).toBeTruthy();
+
+    for (const loc of SAMPLE_LOCATIONS) {
+      const entry = REGION_BOUNDARIES.regions[loc.id];
+      expect(entry, `wilayah ${loc.id} harus ada`).toBeTruthy();
+      expect(entry.sourceAdminNames.length).toBeGreaterThan(0);
+
+      const positions = getRegionPositions(loc.id);
+      expect(Array.isArray(positions) && positions.length > 0).toBe(true);
+
+      const bounds = getRegionLatLngBounds(loc.id);
+      expect(bounds).not.toBeNull();
+      expect(bounds.contains([loc.lat, loc.lon])).toBe(true);
+    }
+
+    // Jabodetabek menggabungkan 13 ADM2 daratan (tanpa Kepulauan Seribu)
+    expect(REGION_BOUNDARIES.regions.jakarta.sourceAdminNames).toHaveLength(13);
+    expect(REGION_BOUNDARIES.regions.jakarta.sourceAdminNames.join(" ")).not.toMatch(/Kepulauan Seribu/i);
+  });
+
+  it("merender 9 poligon batas wilayah dengan atribusi geoBoundaries dan membuka detail saat poligon diklik", () => {
+    const { container } = renderMapsPage();
+
+    expect(screen.getByText(/geoBoundaries/i)).toBeTruthy();
+    const polygons = container.querySelectorAll("[data-region-id]");
+    expect(polygons).toHaveLength(9);
+
+    const bandungPolygon = container.querySelector('[data-region-id="bandung"]');
+    expect(bandungPolygon).toBeTruthy();
+    expect(bandungPolygon.getAttribute("fill")).toMatch(/^var\(--cat-/);
+
+    fireEvent.click(bandungPolygon);
+    expect(screen.getByRole("region", { name: "Bandung" })).toBeTruthy();
+
+    // Pergantian ke UV memperbarui warna fill poligon ke token --uv-*
+    fireEvent.click(screen.getByRole("button", { name: "UV" }));
+    expect(bandungPolygon.getAttribute("fill")).toMatch(/^var\(--uv-/);
+  });
+
+  it("langsung memperbesar peta ke poligon wilayah saat daftar lokasi atau poligon diklik, dan kembali ke Indonesia lewat Lihat semua", () => {
+    const getSizeSpy = vi.spyOn(L.Map.prototype, "getSize").mockReturnValue(L.point(640, 480));
+    const fitBoundsSpy = vi.spyOn(L.Map.prototype, "fitBounds").mockReturnThis();
+
+    try {
+      const { container } = renderMapsPage();
+
+      // Saat awal dibuka, peta membungkus seluruh Indonesia (mencakup Medan hingga Ambon)
+      expect(fitBoundsSpy).toHaveBeenCalled();
+      const initialBounds = fitBoundsSpy.mock.calls[0][0];
+      expect(initialBounds.contains([3.5952, 98.6722])).toBe(true); // Medan
+      expect(initialBounds.contains([-3.6954, 128.1814])).toBe(true); // Ambon
+
+      // Klik baris Bandung di Daftar Lokasi -> langsung fitBounds ke poligon Bandung
+      fitBoundsSpy.mockClear();
+      const list = screen.getByRole("list", { name: "Daftar lokasi kualitas udara" });
+      fireEvent.click(within(list).getByRole("button", { name: /Bandung/i }));
+      expect(fitBoundsSpy).toHaveBeenCalledTimes(1);
+      expect(fitBoundsSpy.mock.calls[0][0].equals(getRegionLatLngBounds("bandung"))).toBe(true);
+
+      // Klik "Lihat semua" -> kembali membungkus seluruh Indonesia
+      fitBoundsSpy.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: /Lihat semua/i }));
+      expect(fitBoundsSpy).toHaveBeenCalledTimes(1);
+      expect(fitBoundsSpy.mock.calls[0][0].contains([3.5952, 98.6722])).toBe(true);
+      expect(fitBoundsSpy.mock.calls[0][0].contains([-3.6954, 128.1814])).toBe(true);
+
+      // Klik poligon Yogyakarta langsung -> langsung fitBounds ke poligon Yogyakarta
+      fitBoundsSpy.mockClear();
+      const yogyaPolygon = container.querySelector('[data-region-id="yogyakarta"]');
+      fireEvent.click(yogyaPolygon);
+      expect(fitBoundsSpy).toHaveBeenCalledTimes(1);
+      expect(fitBoundsSpy.mock.calls[0][0].equals(getRegionLatLngBounds("yogyakarta"))).toBe(true);
+    } finally {
+      getSizeSpy.mockRestore();
+      fitBoundsSpy.mockRestore();
+    }
   });
 
   it("menampilkan skeleton saat memuat dan ErrorState beserta tombol Coba lagi saat gagal", () => {

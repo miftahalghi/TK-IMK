@@ -1,7 +1,7 @@
 import "leaflet/dist/leaflet.css";
 import L from "leaflet";
-import { useEffect, useMemo, useState } from "react";
-import { MapContainer, Marker, TileLayer, Tooltip } from "react-leaflet";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { MapContainer, Marker, TileLayer, Tooltip, useMap } from "react-leaflet";
 import {
   assess,
   Button,
@@ -30,10 +30,13 @@ import {
   uvLevelInfo,
   UvPill,
 } from "@shared";
+import RegionBoundariesLayer from "./RegionBoundariesLayer.jsx";
+import { getRegionLatLngBounds, MAP_ATTRIBUTION } from "./regionBoundaries.js";
 import styles from "./maps.module.css";
 
-const INDONESIA_CENTER = [-2.5, 118];
-const DEFAULT_ZOOM = 5;
+const INDONESIA_CENTER = [-2.5, 113.5];
+const DEFAULT_ZOOM = 4;
+const FOCUS_ZOOM = 9;
 
 const METRIC_OPTIONS = [
   { value: "ispu", label: "ISPU" },
@@ -130,6 +133,115 @@ function uvRangeLabel(key) {
   return `${info.min}–${info.max}`;
 }
 
+function MapViewportController({ items, focusTarget, resetNonce }) {
+  const map = useMap();
+  const userInteractedRef = useRef(false);
+  const programmaticRef = useRef(false);
+
+  const bounds = useMemo(() => {
+    const valid = items.filter(
+      (it) => typeof it.location.lat === "number" && typeof it.location.lon === "number",
+    );
+    if (valid.length === 0) return null;
+    const totalBounds = L.latLngBounds(valid.map((it) => [it.location.lat, it.location.lon]));
+    for (const it of valid) {
+      const regionBounds = getRegionLatLngBounds(it.location.id);
+      if (regionBounds) totalBounds.extend(regionBounds);
+    }
+    return totalBounds;
+  }, [items]);
+
+  const fitAll = useCallback(() => {
+    if (!bounds) return;
+    const size = map.getSize();
+    if (!size || size.x <= 0 || size.y <= 0) return;
+    programmaticRef.current = true;
+    try {
+      map.fitBounds(bounds, {
+        paddingTopLeft: [48, 44],
+        paddingBottomRight: [40, 46],
+        maxZoom: 6,
+        animate: false,
+      });
+    } finally {
+      programmaticRef.current = false;
+    }
+  }, [bounds, map]);
+
+  // Tandai bila pengguna menggeser atau mengubah zoom secara manual agar resize tidak menimpa pilihannya (S7).
+  useEffect(() => {
+    const markUserAction = () => {
+      if (!programmaticRef.current) userInteractedRef.current = true;
+    };
+    map.on("dragstart", markUserAction);
+    map.on("zoomstart", markUserAction);
+    return () => {
+      map.off("dragstart", markUserAction);
+      map.off("zoomstart", markUserAction);
+    };
+  }, [map]);
+
+  // Sesuaikan batas pandang awal agar semua 9 marker masuk penuh di desktop maupun layar sempit (390 px).
+  useEffect(() => {
+    if (!bounds || userInteractedRef.current) return undefined;
+    map.invalidateSize(false);
+    fitAll();
+
+    const container = map.getContainer?.();
+    if (!container || typeof ResizeObserver === "undefined") return undefined;
+
+    let rafId = 0;
+    const ro = new ResizeObserver(() => {
+      if (userInteractedRef.current) return;
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        map.invalidateSize(false);
+        fitAll();
+      });
+    });
+    ro.observe(container);
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
+  }, [bounds, fitAll, map]);
+
+  // Aksi eksplisit pengguna: tombol "Perbesar ke <Lokasi>".
+  // Membingkai batas poligon wilayah (fitBounds) agar baik Jabodetabek maupun kota kecil tampil proporsional.
+  useEffect(() => {
+    if (!focusTarget) return;
+    const size = map.getSize();
+    if (!size || size.x <= 0 || size.y <= 0) return;
+    userInteractedRef.current = true;
+    programmaticRef.current = true;
+    try {
+      const regionBounds = getRegionLatLngBounds(focusTarget.id);
+      if (regionBounds) {
+        map.fitBounds(regionBounds, {
+          paddingTopLeft: [56, 52],
+          paddingBottomRight: [44, 52],
+          maxZoom: 12,
+          animate: false,
+        });
+      } else {
+        map.setView([focusTarget.lat, focusTarget.lon], FOCUS_ZOOM, { animate: false });
+      }
+    } finally {
+      programmaticRef.current = false;
+    }
+  }, [focusTarget, map]);
+
+  // Aksi eksplisit pengguna: tombol "Lihat semua".
+  useEffect(() => {
+    if (resetNonce === 0) return;
+    userInteractedRef.current = false;
+    map.invalidateSize(false);
+    fitAll();
+  }, [resetNonce, fitAll, map]);
+
+  return null;
+}
+
 function MapsLoadingSkeleton() {
   return (
     <div aria-busy="true" aria-label="Memuat peta kualitas udara">
@@ -173,6 +285,8 @@ export default function MapsPage() {
   const [selectedId, setSelectedId] = useState(locationId);
   const [panelOpen, setPanelOpen] = useState(true);
   const [metric, setMetric] = useState("ispu");
+  const [focusTarget, setFocusTarget] = useState(null);
+  const [resetNonce, setResetNonce] = useState(0);
 
   // Sinkronkan lokasi terpilih saat lokasi aktif berubah (misalnya lewat tombol Back browser).
   useEffect(() => {
@@ -180,16 +294,17 @@ export default function MapsPage() {
     setPanelOpen(true);
   }, [locationId]);
 
-  // Tombol Esc menutup panel detail, kecuali jika ada popover/menu lain yang sedang terbuka.
+  // Tombol Esc menutup panel detail, kecuali jika ada popover/menu/dialog lain yang sedang terbuka.
+  // Memakai capture phase agar dicek sebelum listener InfoTip/menu pada document menutup dan mengubah aria-expanded.
   useEffect(() => {
     if (!panelOpen) return undefined;
     const onKeyDown = (e) => {
       if (e.key !== "Escape") return;
-      if (document.querySelector('[aria-expanded="true"]')) return;
+      if (document.querySelector('[aria-expanded="true"], dialog[open]')) return;
       setPanelOpen(false);
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [panelOpen]);
 
   const items = useMemo(() => {
@@ -240,14 +355,35 @@ export default function MapsPage() {
     readingsResult.reload();
   };
 
+  const focusLocation = (loc) => {
+    if (!loc) return;
+    setFocusTarget((prev) => ({
+      id: loc.id,
+      lat: loc.lat,
+      lon: loc.lon,
+      nonce: (prev?.nonce ?? 0) + 1,
+    }));
+  };
+
   const handleSelectLocation = (id) => {
     setSelectedId(id);
     setPanelOpen(true);
+    const target = items.find((it) => it.location.id === id);
+    if (target) focusLocation(target.location);
   };
 
   const handleViewOnDashboard = (location) => {
     setLocationId(location.id, { to: "/" });
     toast.show(`Menampilkan ${location.name} di Beranda.`);
+  };
+
+  const handleFocusSelectedOnMap = () => {
+    if (!selectedItem) return;
+    focusLocation(selectedItem.location);
+  };
+
+  const handleResetMapView = () => {
+    setResetNonce((n) => n + 1);
   };
 
   const selectedMetric = selectedItem ? getMetricDisplay(selectedItem, metric) : null;
@@ -257,6 +393,22 @@ export default function MapsPage() {
     panelOpen && selectedMetric && metric === "uv" ? selectedMetric.uvLevel : undefined;
 
   const latestTime = selectedItem?.reading?.time ?? items[0]?.reading?.time ?? null;
+
+  const mapEntries = useMemo(() => {
+    return items.map((item) => {
+      const m = getMetricDisplay(item, metric);
+      const isSelected = panelOpen && selectedItem?.location.id === item.location.id;
+      const isActive = item.location.id === locationId;
+      const label = `${item.location.name}: ${m.metricLabel} ${m.displayValue} (${m.info.label})`;
+      return {
+        location: item.location,
+        metric: m,
+        isSelected,
+        isActive,
+        label,
+      };
+    });
+  }, [items, metric, panelOpen, selectedItem, locationId]);
 
   return (
     <div className={styles.page}>
@@ -289,37 +441,45 @@ export default function MapsPage() {
           <section className={styles.legendBar} aria-label="Panduan kategori warna peta">
             <div className={styles.legendHeader}>
               <span className={styles.legendTitleGroup}>
-                <span>Kategori ISPU</span>
-                <InfoTip term="kategori" />
+                <span>{metric === "uv" ? "Level UV Index" : "Kategori ISPU"}</span>
+                <InfoTip term={metric === "uv" ? "uv" : "kategori"} className={styles.tipStart} />
               </span>
               <span className={styles.legendHint}>
-                Angka di dalam marker menunjukkan nilai {metric === "uv" ? "UV Index" : metric === "pm25" ? "indeks PM2.5" : "ISPU"} saat ini
+                Angka di dalam marker menunjukkan nilai{" "}
+                {metric === "uv" ? "UV Index" : metric === "pm25" ? "indeks PM2.5" : "ISPU"} saat ini
               </span>
             </div>
-            <CategoryLegend highlight={highlightedCategory} />
 
-            {metric === "uv" && (
-              <ul className={styles.uvLegend} aria-label="Arti warna level UV Index">
-                {UV_LEVEL_KEYS.map((key) => {
-                  const info = UV_LEVELS[key];
-                  const active = key === highlightedUvLevel;
-                  return (
-                    <li
-                      key={key}
-                      className={`${styles.uvLegendItem} ${active ? styles.uvLegendItemActive : ""}`}
-                      aria-current={active || undefined}
-                    >
-                      <span
-                        className={styles.uvSwatch}
-                        style={{ background: `var(${info.colorVar})` }}
-                        aria-hidden="true"
-                      />
-                      <span>UV {info.label}</span>
-                      <span className={styles.uvRange}>{uvRangeLabel(key)}</span>
-                    </li>
-                  );
-                })}
-              </ul>
+            {metric === "uv" ? (
+              <>
+                <ul className={styles.uvLegend} aria-label="Arti warna level UV Index">
+                  {UV_LEVEL_KEYS.map((key) => {
+                    const info = UV_LEVELS[key];
+                    const active = key === highlightedUvLevel;
+                    return (
+                      <li
+                        key={key}
+                        className={`${styles.uvLegendItem} ${active ? styles.uvLegendItemActive : ""}`}
+                        aria-current={active || undefined}
+                      >
+                        <span
+                          className={styles.uvSwatch}
+                          style={{ background: `var(${info.colorVar})` }}
+                          aria-hidden="true"
+                        />
+                        <span>UV {info.label}</span>
+                        <span className={styles.uvRange}>{uvRangeLabel(key)}</span>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <div className={styles.secondaryLegend}>
+                  <span className={styles.secondaryLegendLabel}>Kategori ISPU (panel detail):</span>
+                  <CategoryLegend compact />
+                </div>
+              </>
+            ) : (
+              <CategoryLegend highlight={highlightedCategory} />
             )}
           </section>
 
@@ -392,32 +552,42 @@ export default function MapsPage() {
             <div className={styles.mapColumn}>
               <section className={styles.mapCard} aria-labelledby="peta-sebaran-judul">
                 <div className={styles.mapCardHeader}>
-                  <h2 id="peta-sebaran-judul" className={styles.mapCardTitle}>
-                    Peta Sebaran ({items.length} lokasi)
-                  </h2>
-                  {latestTime && (
-                    <span className={styles.mapCardMeta}>Diperbarui {formatDateTime(latestTime)} WIB</span>
-                  )}
+                  <div className={styles.mapCardHeading}>
+                    <h2 id="peta-sebaran-judul" className={styles.mapCardTitle}>
+                      Peta Sebaran ({items.length} lokasi)
+                    </h2>
+                    {latestTime && (
+                      <span className={styles.mapCardMeta}>Diperbarui {formatDateTime(latestTime)} WIB</span>
+                    )}
+                  </div>
+                  <div className={styles.mapCardActions}>
+                    {selectedItem && (
+                      <Button variant="secondary" size="sm" icon="pin" onClick={handleFocusSelectedOnMap}>
+                        Perbesar ke {selectedItem.location.name}
+                      </Button>
+                    )}
+                    <Button variant="ghost" size="sm" onClick={handleResetMapView}>
+                      Lihat semua
+                    </Button>
+                  </div>
                 </div>
 
                 <div className={styles.mapContainerWrap}>
                   <MapContainer
                     center={INDONESIA_CENTER}
                     zoom={DEFAULT_ZOOM}
+                    minZoom={3}
+                    zoomSnap={0.25}
                     scrollWheelZoom={true}
                     className={styles.map}
                   >
+                    <MapViewportController items={items} focusTarget={focusTarget} resetNonce={resetNonce} />
                     <TileLayer
-                      attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+                      attribution={MAP_ATTRIBUTION}
                       url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
                     />
-                    {items.map((item) => {
-                      const { location } = item;
-                      const m = getMetricDisplay(item, metric);
-                      const isSelected = panelOpen && selectedItem?.location.id === location.id;
-                      const isActive = location.id === locationId;
-                      const markerLabel = `${location.name}: ${m.metricLabel} ${m.displayValue} (${m.info.label})`;
-
+                    <RegionBoundariesLayer entries={mapEntries} onSelect={handleSelectLocation} />
+                    {mapEntries.map(({ location, metric: m, isSelected, isActive, label: markerLabel }) => {
                       const icon = getMarkerIcon({
                         displayValue: m.displayValue,
                         colorVar: m.info.colorVar,
@@ -455,8 +625,8 @@ export default function MapsPage() {
                 </div>
 
                 <div className={styles.mapFooter}>
-                  <span>Garis tepi tebal menandai lokasi yang sedang dibuka.</span>
-                  <span>Klik lingkaran lokasi untuk melihat rincian polutan.</span>
+                  <span>Klik wilayah, angka lokasi, atau daftar untuk memperbesar dan melihat rincian.</span>
+                  <span>Tekan &ldquo;Lihat semua&rdquo; untuk kembali ke tampilan seluruh Indonesia.</span>
                 </div>
               </section>
 
@@ -515,13 +685,12 @@ function DetailPanel({ item, isActiveLocation, onClose, onViewDashboard }) {
             <div className={styles.detailMetricRow}>
               <span className={styles.detailLabelWithTip}>
                 <span>ISPU</span>
-                <InfoTip term="ispu" />
+                <InfoTip term="ispu" className={styles.tipStart} />
               </span>
               <CategoryPill category={assessment.category} value={assessment.ispu} size="lg" />
               {isActiveLocation && <span className={styles.activeTag}>Lokasi aktif di Beranda</span>}
             </div>
             <p className={styles.detailSummary}>{getSummary(assessment)}</p>
-            {coverage && <p className={styles.detailCoverage}>{coverage}.</p>}
           </div>
         </div>
 
@@ -529,7 +698,7 @@ function DetailPanel({ item, isActiveLocation, onClose, onViewDashboard }) {
           <div className={styles.detailMetaItem}>
             <span className={styles.detailLabelWithTip}>
               <span>Polutan dominan</span>
-              <InfoTip term="polutan-dominan" />
+              <InfoTip term="polutan-dominan" className={styles.tipStart} />
             </span>
             <span className={styles.detailMetaValue}>
               {dominant ? `${dominant.label} · ${dominant.name}` : "Tidak ada data"}
@@ -550,11 +719,11 @@ function DetailPanel({ item, isActiveLocation, onClose, onViewDashboard }) {
           <div className={styles.pollutantHeader}>
             <h3 className={styles.pollutantHeading}>
               <span>Rincian Polutan &amp; UV</span>
-              <InfoTip term="sub-indeks" />
+              <InfoTip term="sub-indeks" className={styles.tipStart} />
             </h3>
             <span className={styles.pollutantUnitHint}>
               <span>Satuan konsentrasi: µg/m³</span>
-              <InfoTip term="satuan" />
+              <InfoTip term="satuan" className={styles.tipEnd} />
             </span>
           </div>
 
@@ -575,7 +744,7 @@ function DetailPanel({ item, isActiveLocation, onClose, onViewDashboard }) {
                     <div className={styles.pollutantTitleWrap}>
                       <span className={styles.pollutantCode}>
                         <span>{meta.label}</span>
-                        <InfoTip term={key} />
+                        <InfoTip term={key} className={styles.tipCard} />
                       </span>
                       <span className={styles.pollutantFullName}>{meta.name}</span>
                     </div>
@@ -595,7 +764,7 @@ function DetailPanel({ item, isActiveLocation, onClose, onViewDashboard }) {
                 <div className={styles.pollutantTitleWrap}>
                   <span className={styles.pollutantCode}>
                     <span>UV Index</span>
-                    <InfoTip term="uv" />
+                    <InfoTip term="uv" className={styles.tipCard} />
                   </span>
                   <span className={styles.pollutantFullName}>Indeks sinar ultraviolet</span>
                 </div>
